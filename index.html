@@ -1,0 +1,145 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Absence Occurrences</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<style>
+  :root{
+    --bg:#f7f9fc; --panel:#ffffff; --muted:#e2e8f0; --ink:#1e293b; --ink-dim:#475569; --brand:#2563eb; --accent:#3b82f6; --radius:12px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+  .wrap{max-width:800px;margin:0 auto;padding:28px}
+  h1{margin:0 0 8px;font-size:24px;font-weight:800;color:var(--brand)}
+  p{margin:6px 0 0;color:var(--ink-dim)}
+  .card{background:var(--panel);border:1px solid var(--muted);border-radius:var(--radius);padding:16px;box-shadow:0 4px 10px #0000000d;margin-top:18px}
+  label{font-size:13px;color:var(--ink-dim);display:block;margin-bottom:6px}
+  input[type="date"],input[type="number"],input[type="file"]{width:100%;background:#fff;color:var(--ink);border:1px solid var(--muted);border-radius:8px;padding:9px 11px;outline:none}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+  button{appearance:none;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer}
+  .pri{background:var(--brand);color:#fff}
+  .pri:hover{background:var(--accent)}
+  .sec{background:#f1f5f9;color:var(--ink);border:1px solid var(--muted)}
+  .table-wrap{max-height:520px;overflow:auto;margin-top:12px;border:1px solid var(--muted);border-radius:8px}
+  table{border-collapse:separate;border-spacing:0;width:100%;font-size:14px}
+  thead th{position:sticky;top:0;background:#f8fafc;z-index:1;border-bottom:1px solid var(--muted)}
+  th,td{padding:10px 12px;text-align:left}
+  tbody tr:nth-child(odd){background:#f9fafb}
+  tbody tr:hover{background:#eff6ff}
+  .right{text-align:right}
+  .warn{color:#b91c1c;font-size:13px;background:#fee2e2;padding:8px;border-radius:8px;border:1px solid #fecaca;display:none;margin-top:8px}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Absence Occurrences</h1>
+    <p><b>Occurrences</b> (One or more non-concurrent single day absences or consecutive absent days)</p>
+
+    <section class="card">
+      <div class="grid">
+        <div>
+          <label>Upload CSV/TSV (quoted names supported)</label>
+          <input type="file" id="file" accept=".csv,.tsv,.txt" />
+        </div>
+        <div>
+          <label>As-of date</label>
+          <input type="date" id="asOf" />
+        </div>
+      </div>
+      <div class="grid" style="margin-top:10px">
+        <div>
+          <label>Window (days)</label>
+          <input type="number" id="win" value="365" min="1" />
+        </div>
+        <div>
+          <label>&nbsp;</label>
+          <div class="btns">
+            <button class="sec" id="export">Export Summary CSV</button>
+          </div>
+        </div>
+      </div>
+      <div class="warn" id="warn"></div>
+    </section>
+
+    <section class="card">
+      <div class="table-wrap">
+        <table id="tbl">
+          <thead>
+            <tr>
+              <th>Employee Name</th>
+              <th class="right">Occurrences</th>
+              <th class="right">Days (sum)</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+<script>
+  const $=(s,el=document)=>el.querySelector(s); const day=86400000;
+  const fmt=(d)=> d? new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10):'';
+  function setTodayIfEmpty(){ const el=$('#asOf'); if(!el.value){ el.value=fmt(new Date()); } }
+  function parseDateMDY(s){ if(!s) return null; s=String(s).trim(); const m=s.match(/^([01]?\d)[\/\-]([0-3]?\d)[\/\-](\d{4})$/); if(m) return new Date(+m[3],+m[1]-1,+m[2]); const iso=s.match(/^(\d{4})-(\d{2})-(\d{2})$/); if(iso) return new Date(+iso[1],+iso[2]-1,+iso[3]); const d=new Date(s); return isNaN(+d)?null:d; }
+  function detectDelim(sample){ sample=sample.replace(/^\uFEFF/,''); const head=sample.trim().split(/\r?\n/)[0]||''; const cT=(head.match(/\t/g)||[]).length, cC=(head.match(/,/g)||[]).length, cP=(head.match(/\|/g)||[]).length; if(cT>=cC&&cT>=cP) return '\t'; if(cC>=cP) return ','; return '|'; }
+  function splitRow(row,delim){ if(delim!==',') return row.split(delim); const out=[]; let cur='',q=false; for(let i=0;i<row.length;i++){ const ch=row[i]; if(ch==='"'){ if(q&&row[i+1]==='"'){cur+='"';i++;} else q=!q; } else if(ch===','&&!q){ out.push(cur); cur=''; } else cur+=ch; } out.push(cur); return out; }
+  function parseText(raw){ raw=raw.replace(/\r/g,'').replace(/^\uFEFF/,''); const lines=raw.split(/\n/).filter(Boolean); if(!lines.length) return [];
+    const delim=detectDelim(raw); const header=splitRow(lines[0],delim).map(s=>s.trim().toLowerCase()); let iStart=0; if(header[0]==='date') iStart=1;
+    const rows=[]; for(let i=iStart;i<lines.length;i++){ const p=splitRow(lines[i],delim).map(s=>s.trim()); if(p.length<4) continue; const dt=parseDateMDY(p[0]); const id=p[1]; let name=p[2]; if(name.startsWith('"')&&name.endsWith('"')) name=name.slice(1,-1); name=name.replace(/""/g,'"'); const pay=parseFloat(String(p[3]).replace(/[^\d.\-]/g,'')); if(dt && id && name && !Number.isNaN(pay)) rows.push({date:dt,id,name,pay}); } return rows; }
+
+  const districtHolidays = [
+    '2025-09-01','2025-09-23','2025-10-02','2025-10-13','2025-10-20','2025-11-26','2025-11-27','2025-11-28','2025-12-24','2025-12-25','2025-12-26','2025-12-29','2025-12-30','2025-12-31','2026-01-01','2026-01-02','2026-01-06','2026-01-19','2026-02-12','2026-02-13','2026-02-16','2026-03-20','2026-04-03','2026-04-06','2026-04-07','2026-04-08','2026-04-09','2026-04-10','2026-05-25','2026-06-19'
+  ].map(d=>new Date(d));
+  const isHoliday=(d)=> districtHolidays.some(h=> h.getTime()===d.getTime());
+
+  let inputRows=[]; let summary=[];
+
+  function analyze(){
+    const warn=$('#warn'); warn.style.display='none'; warn.textContent='';
+    if(!inputRows.length){ render([]); warn.textContent='No file loaded.'; warn.style.display='block'; return; }
+
+    let asOf = $('#asOf').value ? new Date($('#asOf').value) : null; if(!asOf || isNaN(+asOf)){ const maxDate=new Date(Math.max.apply(null,inputRows.map(r=>r.date.getTime()))); asOf=maxDate; $('#asOf').value=fmt(maxDate); }
+    const win=Math.max(1, +($('#win').value||365)|0); const start=new Date(asOf.getTime()-(win-1)*day);
+
+    const winRows = inputRows.filter(r=> r.date>=start && r.date<=asOf);
+    if(!winRows.length){ render([]); warn.textContent=`No rows fall within ${fmt(start)} → ${fmt(asOf)}.`; warn.style.display='block'; return; }
+
+    const by=new Map(); for(const r of winRows){ if(!by.has(r.name)) by.set(r.name, []); by.get(r.name).push(r); }
+
+    summary=[];
+    for(const [name, rows] of by){
+      const dateMap=new Map(); for(const r of rows){ const k=fmt(r.date); dateMap.set(k,(dateMap.get(k)||0)+(+r.pay||0)); }
+      const dates=Array.from(dateMap.keys()).map(s=> new Date(s)).sort((a,b)=>a-b);
+      let occ=0, prev=null;
+      for(const d of dates){
+        if(prev==null || (!isHoliday(prev) && (d-prev)>day) || (isHoliday(prev) && (d-prev)>2*day)){
+          occ++;
+        }
+        prev=d;
+      }
+      const paySum = Array.from(dateMap.values()).reduce((a,b)=>a+b,0);
+      summary.push({name, occ, pay:+paySum.toFixed(3)});
+    }
+
+    summary.sort((a,b)=> b.occ-a.occ || b.pay-a.pay || a.name.localeCompare(b.name));
+    render(summary);
+  }
+
+  function render(arr){
+    const tb=$('#tbl tbody'); tb.innerHTML='';
+    for(const r of arr){ const tr=document.createElement('tr'); tr.innerHTML=`<td>${r.name}</td><td class="right">${r.occ}</td><td class="right">${r.pay}</td>`; tb.appendChild(tr); }
+  }
+
+  function toCSV(rows){ const esc=v=>{ const s=v==null?'':String(v); return /[",\n]/.test(s)? '"'+s.replace(/"/g,'""')+'"' : s; }; return rows.map(r=> r.map(esc).join(',')).join('\n'); }
+  function download(name,content){ const blob=new Blob([content],{type:'text/csv;charset=utf-8;'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url); }
+  $('#export').addEventListener('click', ()=>{ const rows=[["Employee Name","Occurrences","Days (sum)"]]; for(const r of summary){ rows.push([r.name,r.occ,r.pay]); } download('absence_summary.csv', toCSV(rows)); });
+
+  $('#file').addEventListener('change', e=>{ const f=e.target.files?.[0]; if(!f) return; const r=new FileReader(); r.onload=()=>{ inputRows=parseText(r.result); analyze(); }; r.readAsText(f); });
+
+  setTodayIfEmpty();
+</script>
+</body>
+</html>
